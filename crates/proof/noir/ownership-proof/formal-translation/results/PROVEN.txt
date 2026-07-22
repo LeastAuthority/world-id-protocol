@@ -207,9 +207,10 @@ same pipeline trust as the solver results minus cvc5.
 
 NEGATIVE CONTROLS FOR THE CHECKER ITSELF: dumps corrupted by a single
 round-constant flip in one evaluation chain (p6b variant, s11 variant) are
-NOT proven (fail-fast via --budget: "NOT PROVEN within budget"), while the
-uncorrupted dumps prove within the same budget. No corrupted dump has ever
-returned PROVEN. Note the built-in asymmetry: proofs short-circuit on the
+NOT proven, while the uncorrupted dumps prove within the same budget. The
+s11 control additionally ran to the explicit refutation verdict ("difference
+does NOT cancel") in an unbudgeted run. No corrupted dump has ever returned
+PROVEN. Note the built-in asymmetry: proofs short-circuit on the
 first successful strategy; refutations must exhaust all strategies, so
 failing runs are the slow ones — the --budget flag exists to make failure
 reporting fast and honest.
