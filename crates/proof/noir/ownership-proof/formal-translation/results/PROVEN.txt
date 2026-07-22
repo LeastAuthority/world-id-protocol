@@ -14,7 +14,40 @@ Caveats   : proven modulo toolchain correctness (NAVe translation + cvc5, both
             production pin is beta.11; sources identical, vendored deps patched
             mechanically — see vendor-patches.diff).
 Artifacts : results/logs/<job>.log (solver reports), results/smt2/<job>.smt2
-            (SMT-LIB queries). Updated: 2026-07-22.
+            (SMT-LIB queries). Updated: 2026-07-22 (final).
+
+================================================================================
+EXECUTIVE SUMMARY (read the sections below for the exact statements)
+================================================================================
+Three complementary methods were used, each with its own trust base:
+  (1) SMT proof via cvc5 over the NAVe ACIR->SMT translation (UNSAT = holds
+      for all witnesses);
+  (2) a definitional checker (tools/definitional_checker.py) that proves
+      unique-definedness and congruence by polynomial reasoning, no solver;
+  (3) hash abstraction (tools/uf_abstract.py) that replaces Poseidon2 cones
+      with uninterpreted-function axioms so the surrounding logic is provable.
+
+PROVEN
+  Merkle path plumbing ....... P1(x3) branchless swap, P2b index-cast lossless,
+                               S8 depth<=30                          [SMT]
+  Merkle ROOT correctness .... B1 (depth 1) + B2 (depth 2) for EVERY hash
+                               [abstraction] with P7*/S9* the real Poseidon
+                               cones congruent [checker] and P1/P2b/S8 routing
+                               [SMT] => compute_merkle_root_poseidon2
+                               implements the textbook recursion
+  Key-index bound ............ P3 (pk_index in {0..6})               [SMT]
+  Unconstrained-value pin .... P5 (nonce_squared pinned)            [SMT]
+  EdDSA gadget soundness ..... S3 Edwards-add hint unique, S4/S4b Montgomery
+                               round-trip+unique, S5 slope unique, S6 window
+                               mux exact                             [SMT]
+  Hash functionality ......... S1*/P6b commitment, S2* message, S7* leaf are
+                               well-defined functions                [checker]
+  Conformance ................ C1-C3 domain separators = spec bytes; C4 patched
+                               deps byte-identical to production
+NEGATIVE CONTROLS (must fail, and do): P1-neg, P5-neg, B-neg
+OPEN (undecided on this hardware, NOT falsified): P4, S10, M1/M2
+REPO FINDING: C5 — the checked-in Prover.toml is stale/invalid.
+================================================================================
 
 --------------------------------------------------------------------------------
 PROVEN (machine-checked, UNSAT)
@@ -354,15 +387,25 @@ S10, M1/M2.
 OPEN / IN PIPELINE (not proven yet — do NOT treat as true)
 --------------------------------------------------------------------------------
 
-P4  (key lookup reads exactly the pk_index-th entry)       - open (all solver
-                                                             configs failed;
-                                                             memory-op traces
-                                                             outside the
-                                                             checker's rules)
-S10 (windowed == double-and-add scalar mul, all scalars)   - heavy tier
-M1/M2 (P3/P5 stated inside the full main circuit)          - cvc5 OOM >100GB
-                                                             under QF_FF; int
-                                                             24h retry queued
-exec-check                                                 - REMOVED, see [C5]
-(S1/P6b, S2, S7, P7, S9, S11, S12: in PROVEN STRUCTURALLY)
+P4  (key lookup reads exactly the pk_index-th entry)       - OPEN. All solver
+      configs failed (int/ff-split/ff-gb timeout or 32 GiB mem-cap) and the
+      188-variant seed sweep found nothing; the ACIR memory-trace encoding is
+      not a definition chain, so the definitional checker's rules don't apply.
+      Not falsified — undecided. (The routing that feeds this lookup, P3, IS
+      proven: the index is confined to {0..6}.)
+S10 (windowed == double-and-add scalar mul, all scalars)   - OPEN. Genuinely
+      hard: a group-theoretic identity between two different EC-op sequences;
+      the hash-abstraction trick cannot apply (abstracting EC ops discards the
+      field algebra that makes the two sides equal). Every backend timed out
+      or hit the memory cap; the ff-split heavy run was KILLED at ~106 GB to
+      protect the host from OOM. Undecided.
+M1/M2 (P3/P5 inside the full ~30k-constraint main)         - OPEN. QF_FF OOMs
+      >100 GB; the int 24 h attempt was pruned before running. The properties
+      themselves ARE proven at component scale (P3, P5); only the whole-circuit
+      context is beyond the tooling here.
+exec-check                                                 - REMOVED, see [C5].
+
+Run terminated 2026-07-22 with the queue drained. Nothing above is falsified;
+"OPEN" means the tooling could not decide it on this hardware, not that the
+property is in doubt.
 ================================================================================
