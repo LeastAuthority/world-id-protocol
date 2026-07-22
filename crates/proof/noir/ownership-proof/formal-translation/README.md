@@ -143,8 +143,10 @@ S2, S7 (hash congruences), P7/S9 (Merkle root == textbook recursion, depths
 1-2, all index positions), S11 (depth 1, symbolic index) and — the complete
 theorem — **S12: Merkle-root correctness with BOTH depth and index symbolic
 over the full 30-level array**, covering every configuration the deployed
-circuit accepts. Verified twice, ~2 min per run; negative controls
-(corrupted dumps) correctly fail. Still open: P4, S10, M1/M2.
+circuit accepts (verified twice, ~2 min per run) — corroborated instance by
+instance by **S13**: all 29 constant-depth (2..30) symbolic-index instances
+proven, 0.4-11.3 s each. Negative controls (corrupted dumps) correctly
+fail. Still open: P4, S10, M1/M2.
 
 **Full-circuit context** (M1/M2 inside the whole ~30k-constraint `main`):
 beyond cvc5 on this hardware under QF_FF (>100 GB memory); int fits in 2 GB

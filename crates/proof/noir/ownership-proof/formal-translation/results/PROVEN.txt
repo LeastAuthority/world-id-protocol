@@ -192,10 +192,18 @@ same pipeline trust as the solver results minus cvc5.
        witness vectors are non-unique. The A1 verdict is accordingly
        "DETERMINISTIC modulo quarantined free hints", not full determinism.
 
-[S13*] Corroboration sweep (constant depth 2..30, symbolic index, 29
-       instances): dumps generated and archived; sweep against the final
-       checker IN PROGRESS at commit time — see the OPEN section. S12 does
-       not depend on it.
+[S13*] CORROBORATION SWEEP COMPLETE — MERKLE ROOT CORRECTNESS at every
+       constant depth 2..30 with SYMBOLIC INDEX (29 instances, one per
+       depth): compute_merkle_root_poseidon2(leaf, d, index, siblings[d])
+       equals the textbook recursion for all leaf/sibling/index values, for
+       every d in 2..30. All 29 PROVEN structurally, runtimes 0.4s (d2) to
+       11.3s (d30), linear in depth; spot-verified independently (d02, d15,
+       d30). Together with [S11*] (d=1) this corroborates [S12*] instance by
+       instance. Root cause of the earlier stall (and the fix's key idea):
+       the two chains materialize the ladder at different granularity
+       (fused diff_k = cur_k - sib_k vs explicit cur_k witnesses); a
+       linear-relation anchoring rule reifies the cross-chain affine
+       relation and collapses an exponential expansion to linear in depth.
 
 NEGATIVE CONTROLS FOR THE CHECKER ITSELF: dumps corrupted by a single
 round-constant flip in one evaluation chain (p6b variant, s11 variant) are
@@ -354,8 +362,6 @@ S10 (windowed == double-and-add scalar mul, all scalars)   - heavy tier
 M1/M2 (P3/P5 stated inside the full main circuit)          - cvc5 OOM >100GB
                                                              under QF_FF; int
                                                              24h retry queued
-S13 sweep (depths 2..30 corroboration of [S12*])           - running at
-                                                             commit time
 exec-check                                                 - REMOVED, see [C5]
 (S1/P6b, S2, S7, P7, S9, S11, S12: in PROVEN STRUCTURALLY)
 ================================================================================

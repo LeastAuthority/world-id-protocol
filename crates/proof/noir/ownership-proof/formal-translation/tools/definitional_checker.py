@@ -61,6 +61,18 @@ CHECK A2 (structural congruence)
   The verify_assert difference is discharged when its masked canonical form
   is zero in every branch.
 
+  Deep canonical form (unguarded chains): two unpredicated evaluations of
+  the same loop materialize intermediate values at different witness
+  granularity (one keeps diff_k = cur_k - sibling fused into the next
+  hash's input, the other keeps cur_k). A bounded definitional expansion
+  (deep_canon/deep_pass) inlines small multi-term definitions until both
+  chains' shapes reach a shared basis; expansions stop at witnesses that
+  are already paired and at "anchors" — witnesses provably related by a
+  LINEAR identity (equal nonlinear shape parts imply w = target + linear
+  difference), which keeps the expansion linear in the loop depth. The
+  final difference is discharged by deep_zero when its expansion
+  normalizes to the zero polynomial over the congruence classes.
+
 Soundness argument, in one line per check:
   A1: a linear equation c*w + t = 0 with constant c != 0 has exactly one
       solution w = -t/c in a field, so by induction over the definition order
@@ -83,6 +95,10 @@ import os
 import re
 import sys
 from fractions import Fraction
+
+# the deep canonical form recurses through the definition DAG (longest
+# chains: hash towers x loop levels), well past the default limit
+sys.setrecursionlimit(200000)
 
 DEBUG = bool(os.environ.get("DEFCHK_DEBUG"))
 
@@ -1027,6 +1043,7 @@ def check_a2(eqs, defs, defined, underived, bitsums=(), gadgets=(), extras=None,
         if ra == rb:
             return
         parent[ra] = rb
+        union_count[0] += 1
         moved = members.pop(ra, set()) | {ra}
         members.setdefault(rb, set()).update(moved)
         # only witnesses referencing the moved class see their shape change
@@ -1043,6 +1060,108 @@ def check_a2(eqs, defs, defined, underived, bitsums=(), gadgets=(), extras=None,
                 out.add(v)
                 out.update(x for k in canon(v) for x in k)
         return out
+
+    # --- deep canonical form: bounded expansion through SMALL multi-term
+    # definitions (mixed sums of products, e.g. the compiler's fused
+    # "diff = hash-output - sibling" witnesses and "cur" accumulators that
+    # the two chains materialize at different granularity). Recursion
+    # STOPS at any witness already unified with a partner (its class rep
+    # is the shared name, so both chains' expansions bottom out on the
+    # same basis) — this keeps expansions small and makes the pass
+    # converge level by level; oversized expansions (e.g. unpaired hash
+    # towers) abort via the term cap. Sound: every step inlines an
+    # A1-unique definition, so the result denotes the same value in every
+    # satisfying assignment; identical deep shapes => equal functions.
+    #
+    # Memoized per fixpoint state: entries (including overflow sentinels)
+    # are keyed by the global union counter, so each expansion is
+    # computed once per state and recomputed only after new unions.
+    DEEP_CAP = 1024
+    _OVER = object()
+    deep_memo = {}
+    union_count = [0]
+    # Linear relations between "ladder" witnesses the two chains
+    # materialize differently (chain A keeps diff_k = cur_k - sib_k fused,
+    # chain B keeps cur_k): rels[w] = (target, linpoly) records the proven
+    # identity  w = target + linpoly  (see deep_pass). Expansions stop at
+    # rel sources (rewritten to the target) and at anchors (rel targets,
+    # kept opaque) — this is what keeps deep expansions LINEAR in the
+    # loop depth instead of doubling at every (1-b)*cur duplication.
+    rels = {}
+    anchors = set()
+
+    def deep_canon(w):
+        ent = deep_memo.get(w)
+        if ent is not None and ent[0] == union_count[0]:
+            if ent[1] is _OVER:
+                raise OverflowError
+            return ent[1]
+        try:
+            out = _deep_canon_raw(w)
+        except OverflowError:
+            deep_memo[w] = (union_count[0], _OVER)
+            raise
+        deep_memo[w] = (union_count[0], out)
+        return out
+
+    def _deep_canon_raw(w):
+        if w not in defs or defs[w][1] is None:
+            return {(w,): 1}
+        poly, const = norm_def(w)
+        # affine definitions (w = c*v + k, e.g. boolean complements
+        # w = 1 - b and gadget aliases w := b) ALWAYS inline — they
+        # canonicalize both chains onto the same base variable, which is
+        # exactly what the arithmetic between  b*x  and  (1-b)*x  terms
+        # needs to merge; recursion terminates because definitions form
+        # a DAG.
+        if len(poly) == 1 and len(poly[0][1]) == 1:
+            c, (v,) = poly[0]
+            out = {(): const}
+            for k, cv in deep_canon(v).items():
+                out[k] = (out.get(k, 0) + c * cv) % PRIME
+            return {k: v2 for k, v2 in out.items() if v2} or {(): 0}
+        if w in rels:                             # proven w = target + L
+            target, lin = rels[w]
+            out = dict(deep_canon(target))        # resolves rel chains;
+            for k, cv in lin.items():             # anchors stay opaque
+                out[k] = (out.get(k, 0) + cv) % PRIME
+            return {k: v2 for k, v2 in out.items() if v2} or {(): 0}
+        if w in anchors:                          # rel target: opaque
+            return {(w,): 1}
+        if len(members.get(find(w), ())) >= 2:    # already paired: opaque
+            return {(w,): 1}
+        if len(poly) > 8:
+            return {(w,): 1}
+        acc = {(): const}
+        for c, vs in poly:
+            term = {(): c}
+            for v in vs:
+                term = poly_mul(term, deep_canon(v), cap=DEEP_CAP)
+            for k, cv in term.items():
+                acc[k] = (acc.get(k, 0) + cv) % PRIME
+        if len(acc) > DEEP_CAP:
+            raise OverflowError
+        return {k: v for k, v in acc.items() if v} or {(): 0}
+
+    def deep_shape(w):
+        if defs[w][1] is None:
+            return None
+        poly, const = norm_def(w)
+        acc = {(): const}
+        try:
+            for c, vs in poly:
+                term = {(): c}
+                for v in vs:
+                    term = poly_mul(term, deep_canon(v), cap=DEEP_CAP)
+                for k, cv in term.items():
+                    acc[k] = (acc.get(k, 0) + cv) % PRIME
+        except OverflowError:
+            return None
+        monos = tuple(sorted(
+            (tuple(sorted(find(v) for v in k)), c)
+            for k, c in acc.items() if c and k != ()
+        ))
+        return (monos, acc.get((), 0))
 
     def process(w):
         changed = False
@@ -1066,6 +1185,74 @@ def check_a2(eqs, defs, defined, underived, bitsums=(), gadgets=(), extras=None,
                     changed = True
         return changed
 
+    def deep_pass():
+        """one full deep-shape matching pass over the still-unpaired
+        multi-term witnesses. Runs only when the incremental worklist has
+        stalled: the deep expansion of a witness shrinks as its inputs
+        get paired (the stop-at-paired rule), so the pass converges level
+        by level; a fresh bucket per pass avoids stale entries. Matches
+        are unioned only AFTER the scan so the state (and hence the
+        deep_canon memo, including its overflow sentinels) stays fixed
+        for the whole pass — each expansion is computed exactly once.
+
+        Besides exact matches, the pass derives LINEAR RELATIONS: two
+        witnesses whose deep shapes have identical nonlinear parts and
+        differ only in degree-<=1 terms satisfy  w = target + linpoly  in
+        every satisfying assignment (both shapes are definitional
+        expansions over value-classes; subtracting them leaves the linear
+        difference). The relation is recorded for deep_canon, which then
+        rewrites w to its target instead of expanding further — this
+        anchors the diff/cur ladder the two chains materialize at
+        different granularity."""
+        db, prodb, matches = {}, {}, []
+        shapes = {}
+        for w in sorted(defs):
+            if inlineable(w):
+                continue
+            if w in rels:
+                continue
+            if len(members.get(find(w), ())) >= 2:
+                continue                      # already paired
+            s = deep_shape(w)
+            if s is None:
+                continue
+            shapes[w] = s
+            r = db.setdefault(s, w)
+            if r != w:
+                matches.append((r, w))
+                continue
+            prod_part = tuple((k, c) for k, c in s[0] if len(k) >= 2)
+            if prod_part:
+                prodb.setdefault(prod_part, []).append(w)
+        changed = False
+        for r, w in matches:
+            if find(r) != find(w):
+                union(r, w)
+                changed = True
+        for prod_part, ws in prodb.items():
+            if len(ws) < 2:
+                continue
+            target = ws[0]
+            tlin = {k: c for k, c in shapes[target][0] if len(k) < 2}
+            tlin[()] = shapes[target][1]
+            for w in ws[1:]:
+                # anchors never become rel sources (prevents rel cycles)
+                if w in rels or w in anchors or find(w) == find(target):
+                    continue
+                lin = {k: c for k, c in shapes[w][0] if len(k) < 2}
+                lin[()] = shapes[w][1]
+                dlin = {}
+                for k in set(lin) | set(tlin):
+                    dv = (lin.get(k, 0) - tlin.get(k, 0)) % PRIME
+                    if dv:
+                        dlin[k] = dv
+                # shapes[w] - shapes[target] == dlin  =>  w = target + dlin
+                rels[w] = (target, dlin)
+                anchors.add(target)
+                union_count[0] += 1           # invalidate the deep memo
+                changed = True
+        return changed
+
     def drain():
         changed_any = False
         while work:
@@ -1073,6 +1260,27 @@ def check_a2(eqs, defs, defined, underived, bitsums=(), gadgets=(), extras=None,
             if w in defs and process(w):
                 changed_any = True
         return changed_any
+
+    def deep_zero(d):
+        """d == 0 as a function of the inputs: its defining polynomial,
+        expanded by deep_canon (every step inlines an A1-unique
+        definition), normalizes to the zero polynomial over the
+        congruence classes."""
+        if d not in defs or defs[d][1] is None:
+            return False
+        try:
+            poly, const = norm_def(d)
+            acc = {(): const % PRIME}
+            for c, vs in poly:
+                term = {(): c}
+                for v in vs:
+                    term = poly_mul(term, deep_canon(v), cap=8192)
+                for k, cv in term.items():
+                    kk = tuple(sorted(find(x) for x in k))
+                    acc[kk] = (acc.get(kk, 0) + cv) % PRIME
+        except OverflowError:
+            return False
+        return not any(acc.values())
 
     def pair_bits():
         """two bit decompositions of class-equal values with equal constant
@@ -1132,13 +1340,23 @@ def check_a2(eqs, defs, defined, underived, bitsums=(), gadgets=(), extras=None,
         return changed_any
 
     # alternate witness-level, canonical-form, bit- and gadget-pairing
+    # The deep pass is the granularity bridge for UNGUARDED dumps (two
+    # unpredicated chains materializing diff/cur at different witness
+    # boundaries). Guarded dumps get the same bridging from the
+    # conditional-congruence cascade below, so the deep pass is gated off
+    # there purely for runtime — running fewer sound completion passes
+    # never affects soundness, only completeness.
+    use_deep = not extras.get("guards")
+
     def main_fixpoint():
         while True:
             a = drain()
             c = pair_bits()
             d = pair_gadgets()
             e = pair_values()
-            if not (a or c or d or e):
+            if a or c or d or e:
+                continue
+            if not (use_deep and deep_pass()):
                 break
 
     main_fixpoint()
@@ -1724,6 +1942,9 @@ def check_a2(eqs, defs, defined, underived, bitsums=(), gadgets=(), extras=None,
         main_fixpoint()
 
     find.canon = canon            # expose for the VC cancellation test
+    find.deep_zero = deep_zero
+    find.deep_shape = deep_shape
+    find.deep_canon = deep_canon
     find.levels = levels
     if levels:
         find.rfind = rfind
@@ -1939,7 +2160,7 @@ def main():
                 return not poly
 
             for d in sorted(ds):
-                if find.masked_zero(d) or cancels(d) or cancels_plain(d):
+                if find.masked_zero(d) or find.deep_zero(d) or cancels(d) or cancels_plain(d):
                     print(f"A2: VC witness {wvc}: difference {d} == 0 under congruence "
                           f"classes (bounded expansion) -> verify_assert PROVEN structurally")
                     proven_any = True
