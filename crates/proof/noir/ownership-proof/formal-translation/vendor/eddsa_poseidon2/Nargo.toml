@@ -1,0 +1,8 @@
+[package]
+name = "eddsa_poseidon2"
+type = "lib"
+authors = [""]
+
+[dependencies]
+poseidon2 = { path = "../poseidon2" }
+babyjubjub = {path = "../babyjubjub"}

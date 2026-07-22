@@ -1,0 +1,12 @@
+[package]
+name = "ownership_proof_formal"
+type = "bin"
+descrption = "Formal-verification copy of the WIP-103 ownership proof circuit, annotated with NAVe verify_assert conditions. NOT the production circuit."
+authors = ["@dkales"]
+license = "MIT"
+
+[dependencies]
+poseidon2 = { path = "../vendor/poseidon2" }
+eddsa_poseidon2 = { path = "../vendor/eddsa_poseidon2" }
+# direct dep for the formal harness only (transitive dep of eddsa_poseidon2)
+babyjubjub = { path = "../vendor/babyjubjub" }

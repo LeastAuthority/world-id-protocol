@@ -1,0 +1,361 @@
+================================================================================
+PROVEN STATEMENTS — WIP-103 ownership-proof circuit (crates/proof/noir/ownership-proof)
+================================================================================
+Toolchain : NAVe (blockhouse-sec/nave @ c99d0655, Noir frontend 1.0.0-beta.22)
+            + cvc5 1.3.4 (GPL build, finite-field support)
+Method    : circuit compiled to ACIR, translated to SMT-LIB; each statement's
+            negation checked by cvc5. "PROVEN" = UNSAT = the statement holds for
+            EVERY witness satisfying the circuit constraints (all field values,
+            not just tested ones).
+Semantics : quantification is over all private/public inputs of the harness
+            function; the harness calls the real circuit code (no re-statement).
+Caveats   : proven modulo toolchain correctness (NAVe translation + cvc5, both
+            unaudited alpha) and modulo compilation with Noir beta.22 (the
+            production pin is beta.11; sources identical, vendored deps patched
+            mechanically — see vendor-patches.diff).
+Artifacts : results/logs/<job>.log (solver reports), results/smt2/<job>.smt2
+            (SMT-LIB queries). Updated: 2026-07-22.
+
+--------------------------------------------------------------------------------
+PROVEN (machine-checked, UNSAT)
+--------------------------------------------------------------------------------
+
+[P1.1] For all current, sibling: Field and idx: u32:
+       with is_right = idx & 1:  (is_right == 0) | (is_right == 1)
+       — the extracted Merkle-direction bit is boolean.
+       Code: src/merkle_proof.nr lines 37-40. Backends: ff-split (7s), int (8s).
+
+[P1.2] For all current, sibling: Field, idx: u32, with
+       is_right = idx & 1, diff = current - sibling,
+       left = sibling + diff*(1 - is_right), right = sibling + diff*is_right:
+       is_right == 0  =>  (left == current) & (right == sibling)
+       — even index: (left,right) is exactly (current,sibling).
+       Code: src/merkle_proof.nr lines 39-46. Backends: ff-split, int.
+
+[P1.3] Same context as P1.2:
+       is_right == 1  =>  (left == sibling) & (right == current)
+       — odd index: the branchless formula performs exactly the swap.
+       Code: src/merkle_proof.nr lines 39-46. Backends: ff-split, int.
+
+[P2b]  For all index, index2, depth: Field with index2 == index, after
+       index.assert_max_bit_size::<32>(); idx = index as u32;
+       depth.assert_max_bit_size::<5>(); assert(idx < (1 << depth as u32)):
+       idx as Field == index2
+       — the Field -> u32 cast of the Merkle index is lossless; no wrap-around
+       witness exists. Code: src/merkle_proof.nr lines 24-31.
+       Backends: ff-gb (7s), ff-split (7s), int (8s).
+
+[P3]   For all pk_index: Field, after assert_lt(pk_index, 7):
+       pk_index*(pk_index-1)*(pk_index-2)*(pk_index-3)*(pk_index-4)*(pk_index-5)*(pk_index-6) == 0
+       — no satisfying witness has pk_index outside {0,...,6}; the dynamic key
+       lookup cannot be driven out of bounds. Code: src/main.nr line 24.
+       Backends: int (8s).
+
+[P5]   For all nonce: Field, with nonce_squared computed by the UNCONSTRAINED
+       (Brillig) function unconstrained_mul(nonce, nonce) — which the model
+       treats as an arbitrary attacker-chosen value — and after
+       assert(nonce_squared == nonce * nonce):
+       nonce_squared == nonce * nonce
+       — the pin at src/main.nr:48 fully determines the Brillig output; the
+       "SAFETY" comment is machine-checked. Backends: ff-gb (6s), ff-split (6s),
+       int (7s).
+
+[S3]   For all px, py, qx, qy, x2, y2: Field, ASSUMING den_x != 0 and
+       den_y != 0 (where beta = px*qy, gamma = py*qx, tau = beta*gamma,
+       den_x = 1 + d*tau, den_y = 1 - d*tau, d = 168696), with
+       r = BabyJubJubPoint::new(px,py).add(BabyJubJubPoint::new(qx,qy))
+       (the real circuit adder: Brillig hint + AssertZero pins), and (x2, y2)
+       any pair satisfying the same pin equations
+       y2*den_y == delta + a*beta - gamma and x2*den_x == beta + gamma:
+       (x2 == r.x) & (y2 == r.y)
+       — the Edwards adder's unconstrained hint is UNIQUELY determined; no
+       second sum can be substituted by a malicious prover.
+       Code: vendor/babyjubjub/src/lib.nr (add, lines 106-124).
+       Backends: ff-split (5s), ff-gb (6s). [int: timeout >30min — QF_NIA lacks native
+       field-cancellation; expected.]
+
+[S4]   For all px, py: Field, ASSUMING py != 1, py != -1, px != 0:
+       from_montgomery(to_montgomery(P)) == P
+       for the real circuit conversions (both built on pinned Brillig division
+       hints). Code: vendor/babyjubjub/src/montgomery.nr lines 18-57.
+       Backends: ff-split (6s), ff-gb (5s).
+
+[S4b]  For all px, py, u2, v2: Field, ASSUMING py != 1, px != 0, with
+       m = to_montgomery(P) and (u2, v2) satisfying the same pins
+       u2*(1 - py) == 1 + py and v2*px == u2:
+       (u2 == m.u) & (v2 == m.v)
+       — the Edwards->Montgomery conversion hint is uniquely determined.
+       Backends: ff-split (6s), ff-gb (6s).
+
+[S5]   For all su, sv, qu, qv, lambda2: Field, ASSUMING qu != su, with
+       r = MontgomeryPoint{su,sv}.add(MontgomeryPoint{qu,qv}) (real circuit
+       code) and lambda2 any slope satisfying the same pin
+       lambda2*(qu - su) == qv - sv, u3/v3 the point rebuilt from lambda2:
+       (u3 == r.u) & (v3 == r.v)
+       — the Montgomery-addition slope hint is uniquely determined.
+       Code: vendor/babyjubjub/src/montgomery.nr lines 61-73.
+       Backends: ff-split (6s), ff-gb (6s).
+
+[S6]   For all table: [MontgomeryPoint; 8] and all b0, b1, b2: bool, with
+       sel = select_from_window([b0,b1,b2], table) (the real circuit mux) and
+       idx = b0 + 2*b1 + 4*b2, for EACH k in 0..8 (8 separate VCs):
+       idx == k  =>  (sel.u == table[k].u) & (sel.v == table[k].v)
+       — the 3-bit window lookup inside the fixed-base scalar multiplication
+       selects exactly the indexed table entry, for every bit pattern and all
+       table contents; no wrong-entry selection witness exists.
+       Code: vendor/babyjubjub/src/window_table.nr lines 72-97.
+       Backends: ff-gb (18s, all 8 VCs). [ff-split, int: timeout >30min.]
+
+[S8]   For all depth, depth2: Field with depth2 == depth, after the circuit's
+       own range constraints (assert_max_bit_size::<5> and
+       assert(depth as u32 <= 30), exact code shape of
+       src/merkle_proof.nr lines 29-32):
+       (depth2 as u32) < 31
+       — no satisfying witness has depth > MAX_DEPTH = 30 (spec validation 6).
+       Backends: int (7s).
+
+--------------------------------------------------------------------------------
+PROVEN STRUCTURALLY (definitional checker, 2026-07-22) — see tools/
+definitional_checker.py. Method: (A1) verify every ACIR witness is uniquely
+determined by the inputs (each is defined by an equation linear in it with a
+nonzero constant coefficient — one solution in a field — inducted in
+topological order; bit decompositions via the uniqueness of binary
+representation); (A2) unify the two evaluation chains by congruence closure
+over normalized defining polynomials (granularity-robust via inlining of
+single-monomial definitions), then show the compared difference cancels to
+the zero polynomial. No SMT search involved; runs in seconds. Trust base:
+the checker (~400 lines reviewed Python) + the NAVe ACIR->SMT dump, i.e. the
+same pipeline trust as the solver results minus cvc5.
+--------------------------------------------------------------------------------
+
+[S1*]  (= P6b) For all mt_index, r and any satisfying witness: the two
+       independent evaluations of generate_commitment on equality-constrained
+       inputs yield equal outputs — the commitment is a well-defined FUNCTION
+       of (mt_index, r); the Poseidon2 x5_3 sub-circuit admits exactly one
+       output per input (656 witnesses uniquely defined from 4 inputs).
+
+[S2*]  Same for generate_message(commitment, nonce) — the signed message is a
+       well-defined function of exactly (commitment, nonce), with the WIP103
+       domain separator (spec validation 2).
+
+[S7*]  Same for merkle_leaf(pk[0..7]) — the leaf commitment is a well-defined
+       function of all seven keys in order (spec validation 5; 1740 witnesses
+       uniquely defined from 28 inputs).
+
+[P7*]  MERKLE ROOT CORRECTNESS, depth 1, both positions: for ALL leaf,
+       sibling values, compute_merkle_root_poseidon2(leaf, 1, idx, [sibling])
+       equals the reference definition
+         idx=0: x5_2([leaf, sibling])[0] + leaf
+         idx=1: x5_2([sibling, leaf])[0] + sibling
+       (spec validation 6).
+
+[S9*]  MERKLE ROOT CORRECTNESS, depth 2, ALL FOUR index positions (0,1,2,3):
+       compute_merkle_root_poseidon2(leaf, 2, idx, [sib0, sib1]) equals the
+       two-level reference recursion for all leaf/sibling values.
+
+[S11*] MERKLE ROOT CORRECTNESS, depth 1, SYMBOLIC INDEX: for all leaf,
+       sibling AND all index values admitted by the circuit's own range
+       constraints, compute_merkle_root_poseidon2(leaf, 1, index, [sibling])
+       equals the textbook recursion (reference written with if/else
+       selection on the extracted index bit). One statement covering both
+       child positions with the index as a free variable — including the
+       bit-extraction (idx & 1, idx >> 1) and selection machinery. Checker
+       rules exercised: mixed-radix decomposition, [w==k] equality-gadget
+       recognition, boolean propagation, bit-pairing across independent
+       decompositions of equal values.
+
+[S12*] THE FULL MERKLE-ROOT CORRECTNESS THEOREM — DEPTH AND INDEX SYMBOLIC:
+       for ALL leaf, depth, index, siblings[30] admitted by the circuit's own
+       range constraints (depth <= 30 by [S8], index < 2^depth by the
+       circuit's assert),
+         compute_merkle_root_poseidon2(leaf, depth, index, siblings)
+       equals the textbook Merkle recursion (H(child, sib_k) or
+       H(sib_k, child) by the k-th index bit for the first `depth` levels,
+       identity above), where H(l,r) = poseidon2_x5_2([l,r])[0] + l.
+       This single statement covers every reachable configuration of the
+       deployed circuit and ANSWERS spec validation 6 in full generality.
+       Harness: s12_merkle_root_full_symbolic (the reference recursion is
+       compiled alongside the real circuit; both chains + the 30-level
+       activity-mux ladder are unified by the checker).
+       Verified twice (agent run + independent rerun), ~2 min each:
+       A1: 24862/25995 witnesses uniquely defined from the 33 inputs;
+       A2: the VC difference cancels branchwise across the comparison-
+       implication ladder p_0 => ... => p_29.
+       DISCOVERY MADE BY THIS PROOF (see README take-away 8): the remaining
+       1105 witnesses are NOT functions of the inputs — for every inactive
+       level (depth <= k) the compiled idx>>=1 digits are only range-
+       constrained, i.e. genuinely free. This is real (harmless)
+       underconstrainedness in the deployed circuit: the checker proves the
+       freedom is contained (every occurrence is multiplied by a factor that
+       is identically zero when free — strict leak check, no exemptions), so
+       it cannot influence the root or any assert; consequence is only that
+       witness vectors are non-unique. The A1 verdict is accordingly
+       "DETERMINISTIC modulo quarantined free hints", not full determinism.
+
+[S13*] Corroboration sweep (constant depth 2..30, symbolic index, 29
+       instances): dumps generated and archived; sweep against the final
+       checker IN PROGRESS at commit time — see the OPEN section. S12 does
+       not depend on it.
+
+NEGATIVE CONTROLS FOR THE CHECKER ITSELF: dumps corrupted by a single
+round-constant flip in one evaluation chain (p6b variant, s11 variant) are
+NOT proven (fail-fast via --budget: "NOT PROVEN within budget"), while the
+uncorrupted dumps prove within the same budget. No corrupted dump has ever
+returned PROVEN. Note the built-in asymmetry: proofs short-circuit on the
+first successful strategy; refutations must exhaust all strategies, so
+failing runs are the slow ones — the --budget flag exists to make failure
+reporting fast and honest.
+
+Together with P1 (the branchless selection is exactly the conditional swap
+for arbitrary indices), P2b (index cast lossless) and S8 (depth bound), these
+establish that compute_merkle_root_poseidon2 implements the textbook Merkle
+recursion: routing proven for all indices/depths by SMT (P1/P2b/S8),
+composition + hash functionality proven structurally at depths 1-2 for all
+values and index positions (P7*/S9*), and the per-level hash is a
+well-defined function (S1*/S7* class of argument). Full-generality (all 30
+depths x dynamic index in one statement) would require either 30 fixed-depth
+instances (mechanical to add) or hash-abstracted reasoning; see README.
+
+--------------------------------------------------------------------------------
+PROVEN VIA HASH ABSTRACTION (piece B, 2026-07-22) — see tools/uf_abstract.py.
+Method: in the REAL circuit dump, the Poseidon2 permutation cones are
+identified structurally (S-box quadratic clusters + ABI-free linear glue;
+compiler-fused boundary products de-fused into fresh witnesses), their
+internal equations removed, and replaced by Ackermann functionality axioms
+("equal inputs => equal outputs" between every pair of cones). The remaining
+query — routing, level chaining, final combine, the VC — is then discharged
+by cvc5 in milliseconds. UNSAT means: the skeleton is correct for EVERY
+function H, not merely for Poseidon2. Trust base: uf_abstract.py (~350 lines)
++ cvc5 + the NAVe dump. A skeleton bug cannot hide behind the abstraction
+(negative control below).
+--------------------------------------------------------------------------------
+
+[B1]   MERKLE SKELETON CORRECTNESS, depth 1, both positions, FOR ALL HASHES:
+       for all leaf, sibling and for every function H:
+       compute_merkle_root_poseidon2(leaf, 1, idx, [sibling]) ==
+         idx=0: H(leaf, sibling)[0] + leaf
+         idx=1: H(sibling, leaf)[0] + sibling
+       where both sides' H-applications are abstracted cones of the real
+       compiled ACIR (2 blocks, 334 defs each). cvc5: unsat in ~40 ms.
+       Artifacts: results/smt2/p7_*.HASH-ABSTRACTED.smt2.
+
+[B2]   MERKLE SKELETON CORRECTNESS, depth 2, mixed positions (index 1 and 2),
+       FOR ALL HASHES: the two-level recursion — level-0 operand selection,
+       the level combine (current = H(.,.)[0] + left), feeding level 1, and
+       the final combine — equals the reference for every function H
+       (4 abstracted cones per query: circuit level 0/1, reference level 0/1;
+       level chaining kept OUTSIDE the abstraction). cvc5: unsat, sub-second.
+       Artifacts: results/smt2/s9*.HASH-ABSTRACTED.smt2.
+
+[B-neg] Negative control: corrupting the Ackermann axiom's operand pairing
+       (simulating a swapped-operand skeleton bug) flips the p7 query to SAT
+       with a counterexample — the abstraction detects skeleton bugs; it only
+       removes the hash's INTERNALS from scope.
+
+Together: [B1]+[B2] (skeleton correct for all hashes, solver-checked) +
+[S1*/S2*/S7*] & [P7*/S9*] (the actual Poseidon2 cones are deterministic
+functions / concrete congruence, structural checker) + [P1/P2b/S8] (routing
+lemmas for arbitrary indices and depths, solver-checked) form the
+correctness argument that compute_merkle_root_poseidon2 implements the
+textbook Merkle-root recursion.
+
+--------------------------------------------------------------------------------
+NEGATIVE CONTROLS (deliberately false; solver correctly finds counterexamples)
+--------------------------------------------------------------------------------
+
+[P1-neg] Claim "left == current always" — FALSIFIED, model:
+         current=0, sibling=1, idx=1 (odd index swaps). Backend: int (8s).
+
+[P5-neg] Claim P5 WITHOUT the pinning assert — FALSIFIED: solver assigns the
+         Brillig output arbitrarily (e.g. nonce=2188...902, output 0).
+         Demonstrates the pin is load-bearing and that removal of such pins
+         (the classic underconstrained-witness bug) is detected.
+         Backends: ff-gb, int.
+
+--------------------------------------------------------------------------------
+DISCHARGED BY THE COMPILER (no ACIR obligation remains; property holds by
+construction of the SSA optimizer — weaker evidence class than an SMT proof)
+--------------------------------------------------------------------------------
+
+[P2]   "idx as Field == index" and "depth_u32 < 32" stated directly (without
+       the anti-folding duplicate witness): constant-folded before ACIR.
+[P6]   "generate_commitment(x,r) == generate_commitment(x,r)" (two calls,
+       identical arguments): removed by common-subexpression elimination.
+
+--------------------------------------------------------------------------------
+CHECKED CONFORMANCE FACTS (arithmetic, not solver-based)
+--------------------------------------------------------------------------------
+
+[C1] DS_OWNERSHIP_PROOF = 95972389630003 = int(b"WIP103")  — matches the
+     spec-mandated domainSeparatorWIP103 (wip-103.md, Specification item 2).
+[C2] DS_C_CS = 87492525752134038588518953 = int(b"H_CS(id, r)") — matches the
+     WIP-103-001 domain separator.
+[C3] MERKLE_LEAF_DS = 105702839725298824521994315 = int(b"World ID PK").
+
+[C4] SEMANTIC FIDELITY OF THE PATCHED VENDOR DEPS (execution cross-check,
+     2026-07-21): a probe computing poseidon2 x5_2/x5_3/x5_8/x5_16 outputs and
+     two BabyJubJub scalar multiplications (windowed generator_scalar_mul and
+     double-and-add scalar_mul_base_field) produces BYTE-IDENTICAL outputs on
+     (a) nargo v1.0.0-beta.11 + original pinned git deps  [production stack]
+     (b) nargo v1.0.0-beta.22 + patched vendor/ deps      [verification stack]
+
+[C5] REPO FINDING — STALE FIXTURE: crates/proof/noir/ownership-proof/
+     Prover.toml does NOT satisfy the circuit: execution fails at
+     src/main.nr:34 assert(is_valid, "Invalid signature") under BOTH stacks
+     above (including the untouched production configuration). The fixture
+     header still reads "Prover.toml for OPRF Nullifier Circuit" and likely
+     predates the WIP-103 message/commitment rework. Consequence: the
+     SMT-based --check-execution runs against this fixture are meaningless
+     (the pinned witness is unsatisfiable) and were removed from the queue;
+     semantic fidelity is instead established by [C4].
+
+[C6] NON-VACUITY PROBES (2026-07-22): "Verified" would be vacuous if a
+     harness's constraint system were itself unsatisfiable (an over-
+     constrained circuit). Plain (check-sat) on the dumped queries of the
+     proven statements returned SAT (a concrete witness exists) for
+     P1, P3, P5, S3, S4, S4b, S5, S8 — 8 of 10 contexts, seconds each.
+     P2b and S6: the solver could not CONSTRUCT a model within 300 s (known
+     weakness of the ff solvers at model building over bit decompositions);
+     concrete satisfying assignments exist by direct evaluation (e.g.
+     index=index2=0, depth=1 for P2b; all-false bits, any table for S6), and
+     the negative controls P1-/P5- prove satisfiability of the structurally
+     identical selection/pin contexts. No proven statement is vacuous.
+
+--------------------------------------------------------------------------------
+NEGATIVE CAPABILITY RESULT — Poseidon2 congruence family (S2, S7, S9, P6b, P7)
+and the memory-op lookup (P4), as of 2026-07-22
+--------------------------------------------------------------------------------
+These statements resisted every attempted configuration:
+ - int backend (QF_NIA):        timeouts (30min-4h budgets)
+ - ff-split (QF_FF, 32 GiB):    memory-structural failure in 20-60 min
+ - ff-gb   (QF_FF, 32 GiB):     memory-structural failure in 1.5-3.5 h
+ - seed portfolio: 188 diversified short runs (300 s, 12 GiB; random seed +
+   5% random branching + dependency-safe assertion shuffles + gb/split flip):
+   zero verdicts across all 8 targets (~24 variants each)
+Interpretation: the difficulty is structural (polynomial-ideal blowup /
+missing theory), not search luck.
+RESOLUTION (2026-07-22): the congruence family (S1/P6b, S2, S7, P7, S9) was
+subsequently PROVEN STRUCTURALLY by the definitional checker (see the
+"PROVEN STRUCTURALLY" section above) — the solver-resistance finding stands
+as a capability result about cvc5, but the statements themselves are now
+settled. Still genuinely open: P4 (memory-op lookup — the ACIR memory-trace
+encoding is not a definition chain, outside the checker's current rules),
+S10, M1/M2.
+--------------------------------------------------------------------------------
+OPEN / IN PIPELINE (not proven yet — do NOT treat as true)
+--------------------------------------------------------------------------------
+
+P4  (key lookup reads exactly the pk_index-th entry)       - open (all solver
+                                                             configs failed;
+                                                             memory-op traces
+                                                             outside the
+                                                             checker's rules)
+S10 (windowed == double-and-add scalar mul, all scalars)   - heavy tier
+M1/M2 (P3/P5 stated inside the full main circuit)          - cvc5 OOM >100GB
+                                                             under QF_FF; int
+                                                             24h retry queued
+S13 sweep (depths 2..30 corroboration of [S12*])           - running at
+                                                             commit time
+exec-check                                                 - REMOVED, see [C5]
+(S1/P6b, S2, S7, P7, S9, S11, S12: in PROVEN STRUCTURALLY)
+================================================================================
