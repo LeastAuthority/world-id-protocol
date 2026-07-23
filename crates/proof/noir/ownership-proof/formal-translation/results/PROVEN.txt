@@ -601,3 +601,12 @@ Piece-C batch closed 2026-07-23. Nothing above is falsified; "OPEN" means
 the tooling could not decide it on this hardware, not that the property is
 in doubt.
 ================================================================================
+
+--------------------------------------------------------------------------------
+CAMPAIGN CLOSED (2026-07-23). Final tally: every stated verification
+condition has a terminal disposition — machine-proven (SMT or structural or
+UF-abstracted, each with negative controls), compiler-discharged, closed as
+beyond current tooling with an evidence trail (S10, original-encoding P4),
+or closed as a documented residual assumption (M1). The residual trust base
+for the entire record is enumerated in AUDIT-ASSUMPTIONS.md.
+--------------------------------------------------------------------------------

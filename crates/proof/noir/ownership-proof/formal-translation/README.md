@@ -10,10 +10,13 @@ conditions are discharged with **cvc5** (finite-field solver, Gröbner-basis
 and split strategies) — complemented here by a structural checker for the
 statements SMT solvers cannot reach (take-aways 6-8).
 
-**Status: the entire circuit — including Poseidon2 and the BabyJubJub EdDSA
-verification — translates to SMT-LIB with zero unsupported opcodes (strict
-mode), and a suite of component-level verification conditions has been checked
-with cvc5** (results below).
+**Status: CAMPAIGN COMPLETE (2026-07-23).** The entire circuit translates to
+SMT-LIB with zero unsupported opcodes (strict mode); every stated
+verification condition has a terminal disposition (proven / compiler-
+discharged / closed-with-evidence / documented residual assumption — see
+[results/PROVEN.txt](results/PROVEN.txt), final section). The residual trust
+base is enumerated in
+[results/AUDIT-ASSUMPTIONS.md](results/AUDIT-ASSUMPTIONS.md).
 
 ---
 

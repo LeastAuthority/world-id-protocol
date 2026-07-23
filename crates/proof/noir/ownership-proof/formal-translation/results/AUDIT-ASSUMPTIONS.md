@@ -286,3 +286,16 @@ cvc5 ... OUTDIR/mainmux.NEG-....PINNED.smt2                         # must print
 Pre-existing campaign caveats (PROVEN.txt header) apply unchanged:
 verdicts are "machine-checked modulo toolchain correctness"; the verified
 object is the circuit as compiled by Noir beta.22.
+
+## Final residual item (M1 closure, 2026-07-23)
+
+- **Per-instance compilation of `assert_lt` in `main`**: the in-context bound
+  `pk_index in {0..6}` is machine-proven for the standalone gadget ([P3] in
+  PROVEN.txt) but not re-proven for the specific instance compiled inside
+  `main` (QF_FF attempts memory-/time-bound at 12-80 GiB; closed at the
+  user's direction). The residual assumption an auditor should check: the
+  compiler emits constraints for the in-main instance that are at least as
+  strong as the standalone compilation of the same source pattern. All
+  observed in-context optimizations during this campaign strengthened
+  rather than weakened obligations (see the compiler-discharge notes for
+  P2/P6).
