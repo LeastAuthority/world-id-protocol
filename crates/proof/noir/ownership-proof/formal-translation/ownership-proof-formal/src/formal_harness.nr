@@ -121,16 +121,23 @@ fn p3_pk_index_bound(pk_index: Field) -> Field {
 }
 
 // ---------------------------------------------------------------------------
-// P4. Dynamic key lookup (main.nr:25)
+// P4. Key lookup correctness (main.nr, `select_pk`)
 //
-// `user_pk[pk_index as u32]` compiles to ACIR memory opcodes. Prove that the
-// value read is exactly the pk_index-th entry of the array.
+// HISTORY: the original circuit read `user_pk[pk_index as u32]` at a
+// witness-dependent index, which compiles to ACIR memory opcodes (a packed
+// sorted-trace RAM argument, ~1300 boolean witnesses). In that encoding this
+// statement resisted every solver backend AND the structural checker (the
+// prover-hinted sorted trace is not definitional) — see PROVEN.txt. On this
+// branch the read was replaced by the branchless multiplexer `select_pk`
+// (verification-motivated change, documented at the call site in main.nr),
+// making the statement provable. The property is unchanged: the selected
+// key is exactly the pk_index-th entry.
 // ---------------------------------------------------------------------------
 #[formal]
 fn p4_key_selection(user_pk: [PublicKey; NUM_KEYS], pk_index: Field) -> Field {
-    // Exact code shape from main:
+    // Exact code shape from main (branch version):
     assert_lt(pk_index, NUM_KEYS as Field);
-    let chosen_pk = user_pk[pk_index as u32];
+    let chosen_pk = crate::select_pk(user_pk, pk_index);
 
     unsafe {
         verify_assert(

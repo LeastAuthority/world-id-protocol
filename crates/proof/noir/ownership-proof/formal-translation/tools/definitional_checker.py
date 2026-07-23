@@ -464,8 +464,13 @@ def check_a1(eqs, bools, n_inputs, verbose=False):
             single_val = (val_monos[0][1][0]
                           if (len(val_monos) == 1 and len(val_monos[0][1]) == 1) else None)
 
-            for sgn_inv in ((pow(-val_monos[0][0] % PRIME, PRIME - 2, PRIME),)
-                            if single_val else (1, PRIME - 1)):
+            # both orientations are tried in every case: for a single-value
+            # decomposition the digits may still need the negated reading
+            # (e.g. assert_lt's lo/hi limb split val = lo + 2^128*hi, where
+            # only one orientation makes the mixed-sign weights decodable)
+            _inv0 = (pow(-val_monos[0][0] % PRIME, PRIME - 2, PRIME)
+                     if single_val else 1)
+            for sgn_inv in (_inv0, PRIME - _inv0):
                 inv = sgn_inv
                 flat, subs, const_acc, ok = {}, [], e.const * inv % PRIME, True
                 digitmap = []

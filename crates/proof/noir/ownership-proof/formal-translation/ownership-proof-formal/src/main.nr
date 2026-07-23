@@ -51,7 +51,37 @@ pub fn main(
 
     // 2. Verify sk/pk by verifying a signature to a known message
     assert_lt(inputs.pk_index, NUM_KEYS as Field);
-    let chosen_pk = inputs.user_pk[inputs.pk_index as u32];
+    // [FORMAL-VERIFICATION-MOTIVATED CHANGE — this branch only]
+    //
+    // The original line below reads the key array at a witness-dependent
+    // index. That is the ONLY dynamic array access in the whole circuit, and
+    // it lowers to ACIR MemoryInit/MemoryOp — i.e. the generic random-access-
+    // memory construction: every operation on the 14-slot block is packed
+    // into a wide (128/222-bit) bit-decomposed record and consistency is
+    // enforced by a prover-hinted sorted-trace permutation argument, costing
+    // ~1300 boolean witnesses for what is semantically a 7-entry read-only
+    // table lookup. During the formal-verification campaign (see
+    // formal-translation/), that encoding made the lookup-correctness
+    // statement P4 ("the value read is exactly the pk_index-th entry")
+    // unprovable by every available method: cvc5's Groebner/split finite-
+    // field solvers exhaust memory on the ~1300-boolean ideal, QF_NIA drowns
+    // in 2^222-scale nonlinear arithmetic, and the structural definitional
+    // checker cannot induct through the prover-hinted sorted trace (its
+    // witnesses are pinned by a permutation argument, not by definitional
+    // equations).
+    //
+    // The branchless multiplexer below is semantically identical for
+    // pk_index in {0,...,6} — exactly the domain enforced by the assert_lt
+    // above (machine-proven as P3: no satisfying witness has pk_index
+    // outside {0..6}) — uses only compile-time array indices (zero memory
+    // opcodes), has comparable constraint cost at this table size, and is
+    // the same selector pattern as select_from_window in the babyjubjub
+    // dependency, whose exactness is machine-proven as S6. With this
+    // encoding the lookup becomes verifiable end-to-end (statement P4).
+    //
+    // Original line:
+    // let chosen_pk = inputs.user_pk[inputs.pk_index as u32];
+    let chosen_pk = select_pk(inputs.user_pk, inputs.pk_index);
 
     let is_valid = verify_eddsa_poseidon2(
         chosen_pk.x,
@@ -81,4 +111,24 @@ pub fn main(
 
 unconstrained fn unconstrained_mul(a: Field, b: Field) -> Field {
     a * b
+}
+
+/// Branchless 7-way multiplexer over the authenticator key array.
+/// Replaces the witness-indexed read `user_pk[pk_index as u32]` (see the
+/// comment at the call site in `main`): selector bits s_i = (pk_index == i)
+/// pick exactly one entry when pk_index is in {0,...,6}, which is enforced
+/// by `assert_lt(pk_index, NUM_KEYS)` before the call. All array indices
+/// below are compile-time constants, so no ACIR memory opcodes are emitted.
+pub(crate) fn select_pk(
+    user_pk: [types::PublicKey; NUM_KEYS],
+    pk_index: Field,
+) -> types::PublicKey {
+    let mut x = 0;
+    let mut y = 0;
+    for i in 0..NUM_KEYS {
+        let s = (pk_index == i as Field) as Field;
+        x += s * user_pk[i].x;
+        y += s * user_pk[i].y;
+    }
+    types::PublicKey { x, y }
 }

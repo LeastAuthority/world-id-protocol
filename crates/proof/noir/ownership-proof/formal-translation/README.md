@@ -68,6 +68,7 @@ as needed.
 | `vendor/` | The Noir dependencies at the pinned production tags, minimally patched for NAVe's beta.22 frontend — see `vendor/README.md` for patch categories and the fidelity argument |
 | `vendor-patches.diff` | Full `diff -ruN` of `vendor/` against the pristine pinned upstream sources — the complete audit trail |
 | `results/PROVEN.txt` | **Authoritative log of every proven / falsified / discharged / open statement** — read this first |
+| `results/AUDIT-ASSUMPTIONS.md` | Audit surface of the whole-main UF-abstraction batch (piece C): every added axiom, every cone-extraction meta-claim, and what is deliberately NOT proven |
 | `results/README.md` | How to interpret the logs, the SMT-LIB files, and verdict semantics |
 | `results/smt2/`, `results/logs/` | Per-property SMT-LIB artifacts and solver reports; incl. the full-circuit dump `ownership_proof_full_circuit.ff-gb.smt2` |
 | `tools/` | The fleet-orchestration scripts (job runner, harness splitter, live dashboard, seed sweep) + operational lessons — see `tools/README.md` |
@@ -146,12 +147,25 @@ over the full 30-level array**, covering every configuration the deployed
 circuit accepts (verified twice, ~2 min per run) — corroborated instance by
 instance by **S13**: all 29 constant-depth (2..30) symbolic-index instances
 proven, 0.4-11.3 s each. Negative controls (corrupted dumps) correctly
-fail. Still open: P4, S10, M1/M2.
+fail. Still open: P4, S10, M1.
 
-**Full-circuit context** (M1/M2 inside the whole ~30k-constraint `main`):
-beyond cvc5 on this hardware under QF_FF (>100 GB memory); int fits in 2 GB
-but has not converged. Component-level properties are the practical
-granularity.
+**Full-circuit context**: inlined, M1/M2 inside the whole ~30k-constraint
+`main` are beyond cvc5 on this hardware under QF_FF (>100 GB memory; int
+fits in 2 GB but has not converged). **UF-abstracting the full main**
+(2026-07-23, `tools/uf_abstract.py --main`: the commitment/message Poseidon
+cones and the ENTIRE EdDSA verification cone deleted — strictly
+over-approximating — with the plumbing kept verbatim) made main-level
+theorems solver-checkable in seconds: U1 (the nonce_squared pin = M2's
+content; its NAVe actlit form turned out compiler-discharged), U2 (the
+public commitment output = the commitment cone's output on
+(mt_index, commitment_r)), U3 (message binding: the circuit accepts only if
+V(pk, s, R, H_M(H_C(mt_index, r), nonce)) accepts, for EVERY function
+triple), U4 (the accept gate: the compiler folds `assert(is_valid)` into
+two constant pins forcing the verification point to the identity). Six
+negative controls all behave; see `results/AUDIT-ASSUMPTIONS.md` for the
+complete audit surface. M1 (pk_index bound in-main) still resists the
+QF_FF route even abstracted (the bn254 `assert_lt` bit machinery — same
+wall as component-level P3, which int settles in seconds).
 
 **Execution check**: superseded — the repo's `Prover.toml` fixture is stale
 (PROVEN.txt [C5]); dependency fidelity is instead established by the
@@ -217,7 +231,34 @@ Headline take-aways:
    freedom leaked into anything observable, the same leak check would have
    failed loudly and this footnote would instead be a vulnerability report.
 
-## 5. Dependency vendoring (what was changed and why)
+## 5. Verification-motivated circuit change (THIS BRANCH ONLY)
+
+On this branch the circuit source `../src/main.nr` differs from upstream by
+exactly one semantic change, made on 2026-07-23 at the user's direction after
+the P4 analysis:
+
+- **What**: the witness-indexed key read `user_pk[pk_index as u32]` was
+  replaced by the branchless multiplexer `select_pk` (equality-selector sum
+  over the seven entries; compile-time indices only). The original line is
+  preserved as a comment at the call site together with the full rationale.
+- **Why**: the dynamic index was the only ACIR memory-opcode site in the
+  circuit; it lowers to a packed sorted-trace RAM argument (~1300 boolean
+  witnesses for a 7-entry read-only lookup) that made the lookup-correctness
+  statement P4 unprovable by every available method (solver memory blowup,
+  QF_NIA scale, and the prover-hinted sorted trace is outside the structural
+  checker's definitional induction). The mux is semantically identical on
+  the domain pk_index in {0..6} enforced by the preceding `assert_lt`
+  (machine-proven, P3), emits zero memory opcodes, and is the same selector
+  pattern proven exact as S6.
+- **Semantic-equivalence argument**: for pk_index in {0..6}, exactly one
+  selector (pk_index == i) is 1 and the sum reduces to the indexed entry —
+  the same argument proven for select_from_window (S6); P4 (re-proven on the
+  new encoding, see PROVEN.txt) machine-checks it per index.
+- **Status**: a verification-friendliness recommendation to upstream; NOT
+  merged to main. Anyone diffing this branch against upstream should expect
+  exactly this one change in `../src` (plus the new `select_pk` helper).
+
+## 6. Dependency vendoring (what was changed and why)
 
 The production circuit pins Noir **1.0.0-beta.11** (`crates/proof/build.rs`)
 and two git dependencies. NAVe's frontend is **beta.22**, under which the
@@ -250,7 +291,7 @@ Circuit" and appears to predate the WIP-103 message/commitment rework. The
 SMT `--check-execution` mode is therefore not usable against this fixture
 (the pinned witness is unsatisfiable).
 
-## 6. Caveats / scope
+## 7. Caveats / scope
 
 - **Compiler-version gap**: production ships ACIR from Noir beta.11; NAVe
   verifies ACIR produced by its beta.22 fork. The Noir source is identical, but
@@ -267,7 +308,7 @@ SMT `--check-execution` mode is therefore not usable against this fixture
 - `--relaxed` mode was **never** used: all runs are strict-mode, so every
   reported result is over a complete translation of the constrained opcodes.
 
-## 7. Reproducing
+## 8. Reproducing
 
 ```bash
 # from a scratch dir OUTSIDE the repository:

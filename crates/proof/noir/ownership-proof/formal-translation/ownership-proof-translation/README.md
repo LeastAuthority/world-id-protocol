@@ -1,8 +1,10 @@
 # ownership-proof-translation — pristine circuit copy (translation package)
 
-`src/` here is a **byte-identical copy of the production circuit sources**
-(`../../src/*.nr`, i.e. `crates/proof/noir/ownership-proof/src` as of
-2026-07-21, repo commit `6b4642e`). Verify at any time with:
+`src/` here is a **byte-identical copy of the circuit sources of THIS
+BRANCH** (`../../src/*.nr`). Note that since 2026-07-23 the branch's circuit
+differs from upstream main by exactly one verification-motivated change (the
+`select_pk` multiplexer replacing the dynamic key read — see section 5 of
+../README.md and the comment block in `src/main.nr`). Verify identity with:
 
 ```bash
 diff -r src ../../src

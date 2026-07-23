@@ -14,18 +14,23 @@ Caveats   : proven modulo toolchain correctness (NAVe translation + cvc5, both
             production pin is beta.11; sources identical, vendored deps patched
             mechanically — see vendor-patches.diff).
 Artifacts : results/logs/<job>.log (solver reports), results/smt2/<job>.smt2
-            (SMT-LIB queries). Updated: 2026-07-22 (final).
+            (SMT-LIB queries). Updated: 2026-07-23 (UF-abstraction batch).
 
 ================================================================================
 EXECUTIVE SUMMARY (read the sections below for the exact statements)
 ================================================================================
-Three complementary methods were used, each with its own trust base:
+Four complementary methods were used, each with its own trust base:
   (1) SMT proof via cvc5 over the NAVe ACIR->SMT translation (UNSAT = holds
       for all witnesses);
   (2) a definitional checker (tools/definitional_checker.py) that proves
       unique-definedness and congruence by polynomial reasoning, no solver;
   (3) hash abstraction (tools/uf_abstract.py) that replaces Poseidon2 cones
-      with uninterpreted-function axioms so the surrounding logic is provable.
+      with uninterpreted-function axioms so the surrounding logic is provable;
+  (4) whole-main UF abstraction (tools/uf_abstract.py --main): the commit/
+      message hash cones AND the entire EdDSA verification cone V of the
+      production `main` deleted (strict over-approximation), main-level
+      PLUMBING theorems then solver-checked in seconds — see the
+      "PROVEN OVER UF-ABSTRACTION" section and results/AUDIT-ASSUMPTIONS.md.
 
 PROVEN
   Merkle path plumbing ....... P1(x3) branchless swap, P2b index-cast lossless,
@@ -42,10 +47,17 @@ PROVEN
                                mux exact                             [SMT]
   Hash functionality ......... S1*/P6b commitment, S2* message, S7* leaf are
                                well-defined functions                [checker]
+  Main-level plumbing ........ U1 nonce_squared pin, U2 public output =
+                               commit-cone output (mt_index, r), U3 message
+                               binding chain V(pk,s,R,H_M(H_C(mt,r),nonce)),
+                               U4 accept-gate wiring — inside the REAL
+                               ~30k-constraint main            [UF-abstraction]
   Conformance ................ C1-C3 domain separators = spec bytes; C4 patched
                                deps byte-identical to production
-NEGATIVE CONTROLS (must fail, and do): P1-neg, P5-neg, B-neg
-OPEN (undecided on this hardware, NOT falsified): P4, S10, M1/M2
+NEGATIVE CONTROLS (must fail, and do): P1-neg, P5-neg, B-neg, U-neg (x6)
+OPEN (undecided on this hardware, NOT falsified): P4, S10, M1
+  (M2 settled at main scale by U1; its NAVe actlit form was compiler-
+   discharged — see the UF-abstraction section)
 REPO FINDING: C5 — the checked-in Prover.toml is stale/invalid.
 ================================================================================
 
@@ -146,6 +158,20 @@ PROVEN (machine-checked, UNSAT)
        (depth2 as u32) < 31
        — no satisfying witness has depth > MAX_DEPTH = 30 (spec validation 6).
        Backends: int (7s).
+
+[P4]   For all user_pk: [PublicKey; 7] and pk_index: Field, after
+       assert_lt(pk_index, 7), with chosen_pk = select_pk(user_pk, pk_index)
+       (the real circuit code of THIS BRANCH; see the verification-motivated
+       change note in src/main.nr), for EACH k in 0..7 (7 separate VCs):
+       pk_index == k  =>  (chosen_pk.x == user_pk[k].x) & (chosen_pk.y == user_pk[k].y)
+       — the key lookup returns exactly the indexed entry, for all key values
+       and all in-range indices. Backends: ff-split (855 s, all 7 VCs).
+       [int, ff-gb: timeout 30 min.]
+       HISTORY: under the original dynamic-index encoding (ACIR memory
+       opcodes, packed sorted-trace RAM argument) this statement resisted
+       every solver configuration, a 20-variant seed portfolio, and the
+       structural checker — that negative capability record stands below.
+       The select_pk change (2026-07-23) made it provable.
 
 --------------------------------------------------------------------------------
 PROVEN STRUCTURALLY (definitional checker, 2026-07-22) — see tools/
@@ -302,6 +328,162 @@ correctness argument that compute_merkle_root_poseidon2 implements the
 textbook Merkle-root recursion.
 
 --------------------------------------------------------------------------------
+PROVEN OVER UF-ABSTRACTION OF THE FULL MAIN (piece C, 2026-07-23) — see
+tools/uf_abstract.py --main and, for the complete audit surface,
+results/AUDIT-ASSUMPTIONS.md (READ IT before citing these).
+TWO DUMP GENERATIONS: the circuit changed mid-campaign (the dynamic
+user_pk[pk_index] read was replaced by the branchless select_pk mux —
+verification-motivated change, see the comment block in src/main.nr; zero
+ACIR memory opcodes remain). The AUTHORITATIVE batch is the current-branch
+dump (artifacts mainmux.*, 78 703 witnesses / 29 647 assertions); the
+pre-change RAM-encoding batch (artifacts mainuf.*) is retained as
+historical evidence and produced IDENTICAL verdicts on every statement
+both batches share. Witness names below are from the mainmux dump
+(pre-change names in the mainuf log).
+Method: in the REAL ff-gb dump of ownership-proof-formal-main (the
+production circuit + the two verify_assert VCs), four regions were
+identified structurally and their internal constraints DELETED (27 918 of
+29 643 — a strict over-approximation, so UNSAT verdicts transfer to the
+full system):
+  COMMIT = Poseidon2 x5_3 cone of the commitment (329 constraints; args
+           exactly w21=mt_index, w52=commitment_r; DS folded by the
+           compiler; output = the 3-witness combo summing to the
+           commitment),
+  MSG    = Poseidon2 x5_3 cone of the signed message (329 constraints,
+           quadratic skeleton identical to COMMIT; args = COMMIT's output
+           triple + w2=nonce),
+  V      = the ENTIRE EdDSA verification cone (12 664 constraints: x5_8
+           challenge hash, both scalar ladders, subgroup check, all bit
+           decompositions; boundary inputs exactly pk.x=w578, pk.y=w579 —
+           the select_pk mux outputs (plus the compiler's auxiliary
+           w577 = a*pk.x, tied to pk.x by the KEPT mux equations) —
+           s=w18, r0=w19, r1=w20, and MSG's output triple),
+  MERKLE = leaf x5_16 + 30x x5_2 fused with the symbolic-index routing
+           (deleted coarsely; NO claim below concerns the Merkle path).
+The select_pk mux equations (7 selector gadgets + sums), the assert_lt
+limb machinery, the M1/M2 gadget chains and the return equation are all
+KEPT verbatim. select_pk exactness (mux output == the pk_index-th key,
+valid on pk_index in {0..6} which assert_lt enforces, [P3]) is NOT claimed
+by this batch — the statements treat pk.x/pk.y as opaque boundary values;
+the lookup-correctness statement is P4's successor, a separate obligation.
+Tool-enforced closure check: no kept constraint reads any of the 27 629
+cone-internal witnesses (hard abort otherwise). The compiler FOLDED
+assert(is_valid) into two constant pins (w11401,w11402)=(0,1) on the final
+verification point — there is no is_valid boolean in the compiled circuit;
+the pins are pulled out of the cone and kept as the gate wiring. The only
+ADDED assertions anywhere are negated properties and, in the CHAIN file,
+three Ackermann functionality axioms tying fresh applications of the same
+cones to the circuit's (quoted verbatim in AUDIT-ASSUMPTIONS.md §4). The
+two x5_3 cones are NOT axiom-paired with each other (different folded
+domain separators — pairing would be unsound).
+Trust base: NAVe dump + cvc5 + uf_abstract.py --main (~600 lines; the cone
+boundary lists in the extraction log are the meta-claims to review). The
+pre-change batch additionally carried the ACIR RAM-trace machinery in its
+residual; that trust item is ELIMINATED on this branch by select_pk.
+Non-vacuity: the abstracted base is SAT (cvc5, 1.4 s, on an explicit
+assignment - results/smt2/mainmux.SAT-PROBE.UF-ABSTRACTED.PINNED.smt2.gz).
+--------------------------------------------------------------------------------
+
+[U1]   NONCE PIN AT MAIN SCALE (the M2 property, semantic form): for every
+       witness satisfying the constraint system, the Brillig-computed
+       nonce_squared output w18877 equals w2*w2 (nonce squared). Proven
+       from the verbatim pin constraint over a minimal base (subset of the
+       kept constraints — sound a fortiori since removing constraints only
+       enlarges the model set). cvc5: unsat, 0.02 s.
+       FULL-BASE CORROBORATION (current dump): the same negation over ALL
+       1 725 kept constraints is unsat under cvc5 :ff-solver split in
+       95.7 s (mainmux.M2-pin.UF-ABSTRACTED.ff-split.smt2.gz — solver
+       strategy flipped from the dump header's gb; a strategy choice, not
+       a soundness change). On the pre-change dump both field strategies
+       exceeded 450 s on the full base — the leaner select_pk residual is
+       what brought this within reach.
+       IMPORTANT CAVEAT: the original NAVe VC (actlit_1) for M2 was
+       DISCHARGED BY THE COMPILER in this package — SSA folding pinned the
+       VC witness w78702 := 1 because the identical assert precedes the
+       verify_assert; the actlit query (unsat, 0.3 s) certifies only that
+       folding. U1 is the real obligation; it is the main-scale analogue
+       of [P5]. Artifacts: mainmux.M2-pin-min.UF-ABSTRACTED.smt2,
+       mainmux.M2-pin.UF-ABSTRACTED.ff-split.smt2.gz,
+       mainmux.M2-actlit.UF-ABSTRACTED.smt2.gz.
+
+[U2]   OUTPUT BINDING: every satisfying witness has
+         w53 (the public `commitment` output) =
+         w19804 + w19805 + w19806 (the COMMIT cone's output triple),
+       where the abstracted COMMIT cone reads EXACTLY (w21=mt_index,
+       w52=commitment_r). cvc5: unsat, 1.3 s. Together with [S1*] (the
+       real cone is a well-defined function = generate_commitment, proven
+       structurally) and [C2] (DS_C_CS = the WIP-103-001 bytes), this
+       closes: the public output is H_CS(mt_index, commitment_r) — at the
+       level of the deployed main's wiring, for every hash function.
+       Artifact: mainmux.OUTPUT-BINDING.UF-ABSTRACTED.smt2.gz.
+
+[U3]   MESSAGE BINDING, END TO END (spec WIP-103 Security-section shape):
+       with fresh constants and the three functionality axioms
+       (ufc = H_C(w21,w52), ufm = H_M(ufc,w2), ufv = V(pk,s,r0,r1,ufm)),
+       every satisfying witness forces
+         ufv = the accepting output ((w11401,w11402)-pair = (0,1))  AND
+         ufc_0+ufc_1+ufc_2 = w53,
+       i.e. THE CIRCUIT ACCEPTS ONLY IF
+         V(pk.x, pk.y, s, r0, r1, H_M(H_C(mt_index, r), nonce)) accepts
+       with H_C's output equal to the public commitment output — for
+       every triple of functions (H_C, H_M, V). The extraction supplies
+       the witness-identity facts (V's message argument IS the MSG cone's
+       output triple; MSG's arguments ARE the COMMIT triple + nonce);
+       the axioms + solver check the composition. cvc5: unsat, 1.9 s.
+       Artifact: mainmux.CHAIN.UF-ABSTRACTED.smt2.gz.
+
+[U4]   GATE WIRING: every satisfying witness has (w11401, w11402) = (0, 1)
+       — the abstracted V cone's output point is pinned to the BabyJubJub
+       identity, which is precisely the coordinate-folded form of
+       `assert(is_valid)` (is_valid = is_identity(v8) in the source). The
+       circuit cannot accept without the (abstracted) signature check
+       accepting. cvc5: unsat, 1.3 s.
+       Artifact: mainmux.GATE-WIRING.UF-ABSTRACTED.smt2.gz.
+
+NEGATIVE CONTROLS FOR PIECE C (each corrupts one axiom pairing or one
+wiring witness; every one flips to SAT as required — a statement without a
+passing control does not count, and all six passed). The sat side of the
+full base is beyond cvc5's model CONSTRUCTION (the C6 weakness), so
+controls are discharged on files augmented with an explicit full witness
+assignment found by tools/model_builder.py and re-checked by cvc5 — sat of
+the augmented file implies sat of the control query itself:
+ [U-neg-M1wire]  VC witness rewired from the gadget bool to the free
+                 inverse hint - sat.
+ [U-neg-M1claim] false claim "pk_index in {0..5}" with pk_index pinned
+                 to 6 - sat.
+ [U-neg-M2]      pin constraint removed, full base - sat; minimal base -
+                 sat with counterexample model (nonce=1, nonce_squared=0)
+                 found by cvc5 itself in 0.02 s.
+ [U-neg-OB]      one commit-output witness swapped for a message-output
+                 witness in the binding claim - sat.
+ [U-neg-GW]      the two gate pins removed - sat.
+ [U-neg-CHAIN]   the H_M functionality axiom's antecedent pairing
+                 corrupted (commit outputs swapped) - sat: the axioms have
+                 bite; the B-neg analogue at main scale.
+All six controls passed on BOTH dump generations (mainmux: sat in 1.4-1.9 s
+each on the pinned files; mainuf: same design, same outcomes).
+Artifacts: mainmux.NEG-*.UF-ABSTRACTED*.smt2[.gz] (+ .PINNED variants);
+pre-change mainuf.NEG-* retained.
+
+[M1 at main scale — NOT ESTABLISHED within budget, on either dump] The
+actlit_0 VC (pk_index in {0..6} inside full main) over the abstracted base
+resisted every attempted configuration:
+  current (select_pk) dump: ff-gb bad_alloc at the 12 GiB cap (730 s);
+    ff-split timeout 1800 s (peak 5.4 GB). Artifact:
+    mainmux.M1.UF-ABSTRACTED.UNSOLVED.smt2.gz.
+  pre-change dump: ff-gb bad_alloc at 10 GiB (691 s full base; 128 s even
+    on the 1 315-constraint minimal pk_index family); ff-split timeout
+    1800 s on both (mainuf.M1{,-min}.UF-ABSTRACTED.UNSOLVED.smt2.gz).
+Eliminating the RAM machinery did NOT unlock it: the wall is the bn254
+assert_lt limb machinery itself, mirroring the component-level finding for
+[P3] (int 8 s; ff backends never). NOT falsified — undecided on the QF_FF
+route. Its two negative controls DID conclude sat (so the query design has
+bite); only the proof direction is out of reach here. The property IS
+proven at component scale (P3); the int route on the unabstracted main
+(main__int-24h) was terminated at the user's direction after ~11.5 h
+without a verdict (pre-change encoding; superseded by the abstraction route).
+
+--------------------------------------------------------------------------------
 NEGATIVE CONTROLS (deliberately false; solver correctly finds counterexamples)
 --------------------------------------------------------------------------------
 
@@ -399,13 +581,23 @@ S10 (windowed == double-and-add scalar mul, all scalars)   - OPEN. Genuinely
       field algebra that makes the two sides equal). Every backend timed out
       or hit the memory cap; the ff-split heavy run was KILLED at ~106 GB to
       protect the host from OOM. Undecided.
-M1/M2 (P3/P5 inside the full ~30k-constraint main)         - OPEN. QF_FF OOMs
-      >100 GB; the int 24 h attempt was pruned before running. The properties
-      themselves ARE proven at component scale (P3, P5); only the whole-circuit
-      context is beyond the tooling here.
+M1 (P3 inside the full ~30k-constraint main)               - OPEN on the QF_FF
+      route, including over the UF-abstracted base of BOTH dump generations
+      (piece C: current select_pk dump ff-gb bad_alloc at 12 GiB / 730 s,
+      ff-split timeout 1800 s; pre-change dump ff-gb bad_alloc at 10 GiB,
+      ff-split timeout 1800 s, minimal pk_index-family subset likewise) —
+      the bn254 assert_lt bit machinery is int-territory (cf. P3: int 8 s,
+      ff never). A 24 h int run of the unabstracted main (main__int-24h,
+pre-change encoding, terminated at ~11.5 h without verdict)
+      was still in flight when this file was updated; the property IS
+      proven at component scale (P3).
+M2 (P5 inside the full main)                               - SETTLED 2026-07-23
+      as [U1] (semantic pin form, UF-abstraction batch). Its NAVe actlit VC
+      turned out to be compiler-discharged (w79140 := 1 folded by SSA), so
+      no full-main SMT search was ever actually required for it.
 exec-check                                                 - REMOVED, see [C5].
 
-Run terminated 2026-07-22 with the queue drained. Nothing above is falsified;
-"OPEN" means the tooling could not decide it on this hardware, not that the
-property is in doubt.
+Piece-C batch closed 2026-07-23. Nothing above is falsified; "OPEN" means
+the tooling could not decide it on this hardware, not that the property is
+in doubt.
 ================================================================================
